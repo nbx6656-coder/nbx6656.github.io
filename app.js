@@ -278,7 +278,10 @@ const ui = {
   portionMultiplier: 1,
   errorMessage: '',
   bannerMessage: '',
-  recipeSearch: ''
+  recipeSearch: '',
+  statsRange: 'weekDaily', // 'weekDaily' | 'monthDaily' | 'weeklyTotals' | 'monthlyTotals'
+  statsChartType: 'both', // 'both' | 'bar' | 'line'
+  statsSelectedIdx: null
 };
 
 function render() {
@@ -290,6 +293,7 @@ function render() {
   if (ui.tab === 'dashboard') renderDashboard(root);
   else if (ui.tab === 'analyze') renderAnalyze(root);
   else if (ui.tab === 'recipes') renderRecipes(root);
+  else if (ui.tab === 'stats') renderStats(root);
   else renderProfile(root);
 }
 
@@ -1177,6 +1181,384 @@ function openUseRecipeModal(recipe) {
   };
   const modalRoot = document.getElementById('modal-root');
   draw(modalRoot, () => (modalRoot.innerHTML = ''));
+}
+
+function formatLocalDate(dt) {
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+function buildDailyTotalsMap() {
+  const foodByDate = {};
+  const exByDate = {};
+  for (const f of store.foods) {
+    foodByDate[f.date] = (foodByDate[f.date] || 0) + (Number(f.calories) || 0);
+  }
+  for (const e of store.exercises) {
+    exByDate[e.date] = (exByDate[e.date] || 0) + (Number(e.caloriesBurned) || 0);
+  }
+  return { foodByDate, exByDate };
+}
+
+function buildStatsSeries(range) {
+  const { foodByDate, exByDate } = buildDailyTotalsMap();
+  const baseSum = calculateSummary(store.profile, [], []);
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const points = [];
+
+  if (range === 'weekDaily') {
+    const dayOfWeek = (today.getDay() + 6) % 7; // Mon=0 .. Sun=6
+    const monday = new Date(today);
+    monday.setDate(today.getDate() - dayOfWeek);
+    const weekNames = ['一', '二', '三', '四', '五', '六', '日'];
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(monday);
+      d.setDate(monday.getDate() + i);
+      const dateStr = formatLocalDate(d);
+      const kcal = foodByDate[dateStr] || 0;
+      const burned = exByDate[dateStr] || 0;
+      points.push({
+        label: `週${weekNames[i]}`,
+        subLabel: dateStr.slice(5),
+        dateStr,
+        value: kcal,
+        deficit: kcal > 0 ? baseSum.tdee + burned - kcal : 0,
+        activeDays: kcal > 0 ? 1 : 0,
+        targetRef: baseSum.dailyTarget
+      });
+    }
+  } else if (range === 'monthDaily') {
+    const year = today.getFullYear();
+    const month = today.getMonth();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    for (let day = 1; day <= daysInMonth; day++) {
+      const d = new Date(year, month, day);
+      const dateStr = formatLocalDate(d);
+      const kcal = foodByDate[dateStr] || 0;
+      const burned = exByDate[dateStr] || 0;
+      points.push({
+        label: day === 1 || day % 5 === 0 || day === daysInMonth ? `${day}` : '',
+        subLabel: dateStr,
+        dateStr,
+        value: kcal,
+        deficit: kcal > 0 ? baseSum.tdee + burned - kcal : 0,
+        activeDays: kcal > 0 ? 1 : 0,
+        targetRef: baseSum.dailyTarget
+      });
+    }
+  } else if (range === 'weeklyTotals') {
+    const dayOfWeek = (today.getDay() + 6) % 7;
+    const thisMonday = new Date(today);
+    thisMonday.setDate(today.getDate() - dayOfWeek);
+    for (let w = 7; w >= 0; w--) {
+      const start = new Date(thisMonday);
+      start.setDate(thisMonday.getDate() - w * 7);
+      let total = 0;
+      let activeDays = 0;
+      let totalDeficit = 0;
+      for (let i = 0; i < 7; i++) {
+        const d = new Date(start);
+        d.setDate(start.getDate() + i);
+        const ds = formatLocalDate(d);
+        const k = foodByDate[ds] || 0;
+        const b = exByDate[ds] || 0;
+        if (k > 0) {
+          total += k;
+          activeDays += 1;
+          totalDeficit += baseSum.tdee + b - k;
+        }
+      }
+      const startStr = formatLocalDate(start);
+      points.push({
+        label: w === 0 ? '本週' : `${startStr.slice(5)}`,
+        subLabel: `${startStr} 起 7 日`,
+        dateStr: startStr,
+        value: total,
+        deficit: totalDeficit,
+        activeDays,
+        targetRef: baseSum.dailyTarget * 7
+      });
+    }
+  } else {
+    for (let m = 5; m >= 0; m--) {
+      const dt = new Date(today.getFullYear(), today.getMonth() - m, 1);
+      const ym = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+      const daysInM = new Date(dt.getFullYear(), dt.getMonth() + 1, 0).getDate();
+      let total = 0;
+      let activeDays = 0;
+      let totalDeficit = 0;
+      for (let day = 1; day <= daysInM; day++) {
+        const ds = `${ym}-${String(day).padStart(2, '0')}`;
+        const k = foodByDate[ds] || 0;
+        const b = exByDate[ds] || 0;
+        if (k > 0) {
+          total += k;
+          activeDays += 1;
+          totalDeficit += baseSum.tdee + b - k;
+        }
+      }
+      points.push({
+        label: `${dt.getMonth() + 1}月`,
+        subLabel: ym,
+        dateStr: `${ym}-01`,
+        value: total,
+        deficit: totalDeficit,
+        activeDays,
+        targetRef: baseSum.dailyTarget * daysInM
+      });
+    }
+  }
+
+  return { points, baseSum };
+}
+
+function renderBarChartSvg(points, targetRef, selectedIdx) {
+  const W = 560;
+  const H = 210;
+  const pad = { top: 18, right: 14, bottom: 28, left: 46 };
+  const plotW = W - pad.left - pad.right;
+  const plotH = H - pad.top - pad.bottom;
+
+  const maxVal = Math.max(targetRef || 0, ...points.map((p) => p.value), 500);
+  const yMax = Math.ceil(maxVal / 500) * 500;
+  const barStep = plotW / Math.max(1, points.length);
+  const barW = Math.max(6, Math.min(34, barStep * 0.62));
+
+  const gridLines = [0, 0.25, 0.5, 0.75, 1].map((r) => {
+    const val = Math.round(yMax * r);
+    const y = pad.top + plotH * (1 - r);
+    return `
+      <line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}" stroke="#e2e8f0" stroke-width="1"/>
+      <text x="${pad.left - 6}" y="${y + 4}" text-anchor="end" font-size="10" fill="#64748b">${val}</text>
+    `;
+  });
+
+  const targetY = targetRef ? pad.top + plotH * (1 - Math.min(1, targetRef / yMax)) : null;
+  const targetLine = targetY !== null
+    ? `<line x1="${pad.left}" y1="${targetY}" x2="${W - pad.right}" y2="${targetY}" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="5 4"/>`
+    : '';
+
+  const bars = points.map((p, idx) => {
+    const h = (p.value / yMax) * plotH;
+    const x = pad.left + idx * barStep + (barStep - barW) / 2;
+    const y = pad.top + plotH - h;
+    const isSelected = selectedIdx === idx;
+    const overTarget = targetRef && p.value > targetRef;
+    const fill = isSelected ? '#0f766e' : overTarget ? '#ef4444' : '#0d9488';
+    return `
+      <g class="chart-hit" data-idx="${idx}" style="cursor:pointer;">
+        <rect x="${x}" y="${pad.top}" width="${barW}" height="${plotH}" fill="transparent"/>
+        <rect x="${x}" y="${y}" width="${barW}" height="${Math.max(0, h)}" rx="4" fill="${fill}" opacity="${p.value > 0 ? 1 : 0.2}"/>
+        ${p.label ? `<text x="${x + barW / 2}" y="${H - 8}" text-anchor="middle" font-size="10" fill="#64748b">${esc(p.label)}</text>` : ''}
+      </g>
+    `;
+  });
+
+  return `
+    <svg class="chart-svg" viewBox="0 0 ${W} ${H}">
+      ${gridLines.join('')}
+      ${targetLine}
+      ${bars.join('')}
+    </svg>
+  `;
+}
+
+function renderLineChartSvg(points, targetRef, selectedIdx) {
+  const W = 560;
+  const H = 210;
+  const pad = { top: 18, right: 14, bottom: 28, left: 46 };
+  const plotW = W - pad.left - pad.right;
+  const plotH = H - pad.top - pad.bottom;
+
+  const maxVal = Math.max(targetRef || 0, ...points.map((p) => p.value), 500);
+  const yMax = Math.ceil(maxVal / 500) * 500;
+  const stepX = points.length > 1 ? plotW / (points.length - 1) : plotW / 2;
+
+  const gridLines = [0, 0.25, 0.5, 0.75, 1].map((r) => {
+    const val = Math.round(yMax * r);
+    const y = pad.top + plotH * (1 - r);
+    return `
+      <line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}" stroke="#e2e8f0" stroke-width="1"/>
+      <text x="${pad.left - 6}" y="${y + 4}" text-anchor="end" font-size="10" fill="#64748b">${val}</text>
+    `;
+  });
+
+  const coords = points.map((p, idx) => {
+    const x = points.length > 1 ? pad.left + idx * stepX : pad.left + plotW / 2;
+    const y = pad.top + plotH * (1 - p.value / yMax);
+    return { x, y, p, idx };
+  });
+
+  const polylinePts = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+  const areaPts = coords.length
+    ? `${coords[0].x.toFixed(1)},${pad.top + plotH} ${polylinePts} ${coords[coords.length - 1].x.toFixed(1)},${pad.top + plotH}`
+    : '';
+
+  const targetY = targetRef ? pad.top + plotH * (1 - Math.min(1, targetRef / yMax)) : null;
+  const targetLine = targetY !== null
+    ? `<line x1="${pad.left}" y1="${targetY}" x2="${W - pad.right}" y2="${targetY}" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="5 4"/>`
+    : '';
+
+  const dots = coords.map(({ x, y, p, idx }) => {
+    const isSel = selectedIdx === idx;
+    return `
+      <g class="chart-hit" data-idx="${idx}" style="cursor:pointer;">
+        <circle cx="${x}" cy="${y}" r="12" fill="transparent"/>
+        <circle cx="${x}" cy="${y}" r="${isSel ? 5.5 : 3.5}" fill="${isSel ? '#0f766e' : '#0d9488'}" stroke="#fff" stroke-width="1.5"/>
+        ${p.label ? `<text x="${x}" y="${H - 8}" text-anchor="middle" font-size="10" fill="#64748b">${esc(p.label)}</text>` : ''}
+      </g>
+    `;
+  });
+
+  return `
+    <svg class="chart-svg" viewBox="0 0 ${W} ${H}">
+      ${gridLines.join('')}
+      ${targetLine}
+      ${areaPts ? `<polygon points="${areaPts}" fill="#0d9488" opacity="0.12"/>` : ''}
+      ${polylinePts ? `<polyline points="${polylinePts}" fill="none" stroke="#0d9488" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>` : ''}
+      ${dots.join('')}
+    </svg>
+  `;
+}
+
+function renderStats(root) {
+  const { points } = buildStatsSeries(ui.statsRange);
+  const totalKcal = points.reduce((s, p) => s + p.value, 0);
+  const totalActiveDays = points.reduce((s, p) => s + p.activeDays, 0);
+  const totalDeficit = points.reduce((s, p) => s + p.deficit, 0);
+  const avgDaily = totalActiveDays > 0 ? Math.round(totalKcal / totalActiveDays) : 0;
+  const targetRef = points[0]?.targetRef || 0;
+  const selected = ui.statsSelectedIdx !== null ? points[ui.statsSelectedIdx] : null;
+  const isDailyRange = ui.statsRange === 'weekDaily' || ui.statsRange === 'monthDaily';
+
+  const rangeTabs = [
+    { key: 'weekDaily', label: '本週每日' },
+    { key: 'monthDaily', label: '本月每日' },
+    { key: 'weeklyTotals', label: '前幾週總計' },
+    { key: 'monthlyTotals', label: '各月總計' }
+  ];
+
+  const chartTabs = [
+    { key: 'both', label: '長條 + 折線' },
+    { key: 'bar', label: '只看長條圖' },
+    { key: 'line', label: '只看折線圖' }
+  ];
+
+  root.innerHTML = `
+    <div class="card">
+      <div class="row-between">
+        <div>
+          <h2 style="margin:0;">熱量統計與趨勢</h2>
+          <div class="muted">可點擊圖表長條/節點查看數值；點擊每日明細可直接補記過去資料</div>
+        </div>
+      </div>
+      <div class="row-gap" style="margin-top:12px;">
+        ${rangeTabs.map((t) => `<button class="chip ${ui.statsRange === t.key ? 'active' : ''}" data-srange="${t.key}">${t.label}</button>`).join('')}
+      </div>
+      <div class="row-gap" style="margin-top:8px;">
+        ${chartTabs.map((c) => `<button class="chip ${ui.statsChartType === c.key ? 'active' : ''}" data-schart="${c.key}">${c.label}</button>`).join('')}
+      </div>
+    </div>
+
+    <div class="card" style="background:var(--primary-light);color:var(--primary-dark);">
+      <div class="grid-3" style="text-align:center;">
+        <div><div class="stat-label" style="color:var(--primary-dark);">區間總攝取</div><strong>${totalKcal.toLocaleString()} kcal</strong></div>
+        <div><div class="stat-label" style="color:var(--primary-dark);">有紀錄日均</div><strong>${avgDaily.toLocaleString()} kcal</strong></div>
+        <div><div class="stat-label" style="color:var(--primary-dark);">累積赤字 (${totalActiveDays}天)</div><strong>${totalDeficit >= 0 ? `+${totalDeficit.toLocaleString()}` : totalDeficit.toLocaleString()} kcal</strong></div>
+      </div>
+    </div>
+
+    ${
+      selected
+        ? `
+      <div class="alert success">
+        <strong>${esc(selected.subLabel)}</strong>：攝取 <strong>${selected.value.toLocaleString()} kcal</strong>
+        ${selected.activeDays > 0 ? ` · 日均 ${Math.round(selected.value / selected.activeDays)} kcal · 赤字 ${selected.deficit} kcal` : '（尚無紀錄）'}
+      </div>
+    `
+        : ''
+    }
+
+    ${
+      ui.statsChartType === 'both' || ui.statsChartType === 'bar'
+        ? `
+      <div class="card">
+        <strong>長條圖（Bar Chart）</strong>
+        <div class="chart-legend">
+          <span><span class="legend-dot" style="background:#0d9488;"></span>目標內</span>
+          <span><span class="legend-dot" style="background:#ef4444;"></span>超出目標</span>
+          <span><span class="legend-dot" style="background:#f59e0b;"></span>目標參考線 (${targetRef.toLocaleString()} kcal)</span>
+        </div>
+        <div class="chart-box">${renderBarChartSvg(points, targetRef, ui.statsSelectedIdx)}</div>
+      </div>
+    `
+        : ''
+    }
+
+    ${
+      ui.statsChartType === 'both' || ui.statsChartType === 'line'
+        ? `
+      <div class="card">
+        <strong>折線圖（Line Chart）</strong>
+        <div class="chart-legend">
+          <span><span class="legend-dot" style="background:#0d9488;"></span>攝取趨勢</span>
+          <span><span class="legend-dot" style="background:#f59e0b;"></span>目標參考線 (${targetRef.toLocaleString()} kcal)</span>
+        </div>
+        <div class="chart-box">${renderLineChartSvg(points, targetRef, ui.statsSelectedIdx)}</div>
+      </div>
+    `
+        : ''
+    }
+
+    <div class="card">
+      <strong>區間明細${isDailyRange ? '（點擊日期可前往補記/查看）' : ''}</strong>
+      ${points
+        .slice()
+        .reverse()
+        .map(
+          (p) => `
+          <div class="food-row stats-row" data-jump-date="${isDailyRange ? p.dateStr : ''}">
+            <div>
+              <strong>${esc(p.subLabel)}</strong>
+              <div class="food-meta">${p.activeDays > 0 ? `有紀錄 ${p.activeDays} 天 · 赤字 ${p.deficit} kcal` : '尚無紀錄'}</div>
+            </div>
+            <strong>${p.value.toLocaleString()} kcal</strong>
+          </div>
+        `
+        )
+        .join('')}
+    </div>
+  `;
+
+  root.querySelectorAll('[data-srange]').forEach((b) => {
+    b.onclick = () => {
+      ui.statsRange = b.dataset.srange;
+      ui.statsSelectedIdx = null;
+      render();
+    };
+  });
+  root.querySelectorAll('[data-schart]').forEach((b) => {
+    b.onclick = () => {
+      ui.statsChartType = b.dataset.schart;
+      render();
+    };
+  });
+  root.querySelectorAll('.chart-hit').forEach((el) => {
+    el.onclick = () => {
+      const idx = Number(el.dataset.idx);
+      ui.statsSelectedIdx = ui.statsSelectedIdx === idx ? null : idx;
+      render();
+    };
+  });
+  root.querySelectorAll('[data-jump-date]').forEach((el) => {
+    const ds = el.dataset.jumpDate;
+    if (!ds) return;
+    el.onclick = () => {
+      ui.selectedDate = ds;
+      ui.tab = 'dashboard';
+      render();
+    };
+  });
 }
 
 document.querySelectorAll('.nav-btn').forEach((btn) => {
