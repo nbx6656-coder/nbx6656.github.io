@@ -1,0 +1,17 @@
+{
+  "name": "CalorieLens - AI 熱量與赤字紀錄",
+  "short_name": "CalorieLens",
+  "description": "計算每日熱量赤字、Gemini AI 拍照與文字估算食物熱量、記憶食譜管理",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0d9488",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
