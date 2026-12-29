@@ -1,4 +1,4 @@
-const CACHE_NAME = 'calorielens-v5';
+const CACHE_NAME = 'calorielens-v6';
 const ASSETS = [
   './',
   './styles.css',
@@ -28,14 +28,16 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/') || event.request.method !== 'GET') return;
 
-  if (event.request.mode === 'navigate') {
-    event.respondWith(
-      fetch(event.request).catch(() => caches.match('./'))
-    );
-    return;
-  }
-
+  // Network-first so updates on GitHub/Cloudflare take effect immediately when online
   event.respondWith(
-    caches.match(event.request).then((cached) => cached || fetch(event.request))
+    fetch(event.request)
+      .then((networkRes) => {
+        if (networkRes && networkRes.ok) {
+          const clone = networkRes.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+        }
+        return networkRes;
+      })
+      .catch(() => caches.match(event.request).then((cached) => cached || caches.match('./')))
   );
 });

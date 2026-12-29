@@ -174,6 +174,7 @@ async function callGeminiWithFallback(inputArray) {
       }
 
       let res;
+      let routeTag = '直連';
       try {
         // Call Gemini directly from the browser so it uses the user's own IP/region
         // (avoids Cloudflare edge PoPs like HKG that Gemini API restricts).
@@ -189,6 +190,7 @@ async function callGeminiWithFallback(inputArray) {
         });
       } catch (directErr) {
         if (directErr.name === 'AbortError') throw directErr;
+        routeTag = '代理';
         res = await fetch(LOCAL_PROXY_ENDPOINT, {
           method: 'POST',
           headers: {
@@ -208,7 +210,7 @@ async function callGeminiWithFallback(inputArray) {
           lastError = new Error(`${modelId} 忙碌或逾時 (${msg})`);
           continue;
         }
-        throw new Error(`Gemini API 呼叫失敗 (${modelId})：${msg}`);
+        throw new Error(`Gemini API 呼叫失敗 (${modelId}/${routeTag})：${msg}`);
       }
 
       const modelOutputs = (data.steps || []).filter((s) => s.type === 'model_output');
