@@ -173,18 +173,23 @@ async function callGeminiWithFallback(inputArray) {
         payload.generation_config = { thinking_level: 'low' };
       }
 
-      let res = await fetch(LOCAL_PROXY_ENDPOINT, {
-        method: 'POST',
-        headers: {
-          'x-goog-api-key': apiKey,
-          'Content-Type': 'application/json',
-          'Api-Revision': API_REVISION
-        },
-        body: JSON.stringify(payload),
-        signal: controller.signal
-      });
-      if (res.status === 404 || res.status === 405) {
+      let res;
+      try {
+        // Call Gemini directly from the browser so it uses the user's own IP/region
+        // (avoids Cloudflare edge PoPs like HKG that Gemini API restricts).
+        // Omit Api-Revision header so CORS preflight succeeds cleanly.
         res = await fetch(INTERACTIONS_ENDPOINT, {
+          method: 'POST',
+          headers: {
+            'x-goog-api-key': apiKey,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(payload),
+          signal: controller.signal
+        });
+      } catch (directErr) {
+        if (directErr.name === 'AbortError') throw directErr;
+        res = await fetch(LOCAL_PROXY_ENDPOINT, {
           method: 'POST',
           headers: {
             'x-goog-api-key': apiKey,

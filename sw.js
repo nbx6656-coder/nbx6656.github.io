@@ -1,4 +1,4 @@
-const CACHE_NAME = 'calorielens-v4';
+const CACHE_NAME = 'calorielens-v5';
 const ASSETS = [
   './',
   './styles.css',
