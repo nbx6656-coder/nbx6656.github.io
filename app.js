@@ -391,10 +391,11 @@ function renderDashboard(root) {
                   <div class="food-row">
                     <div>
                       <div><strong>${esc(f.name)}</strong></div>
-                      <div class="food-meta">${esc(f.servingDescription)} · 蛋 ${Math.round(f.proteinGrams)}g · 碳 ${Math.round(f.carbsGrams)}g · 脂 ${Math.round(f.fatGrams)}g</div>
+                      <div class="food-meta">${esc(f.servingDescription)}${f.grams > 0 ? ` (${f.grams}g)` : ''} · 蛋 ${Math.round(f.proteinGrams)}g · 碳 ${Math.round(f.carbsGrams)}g · 脂 ${Math.round(f.fatGrams)}g</div>
                     </div>
                     <div class="row-gap">
                       <strong>${f.calories} kcal</strong>
+                      <button class="btn btn-danger" title="修改份量或克數" data-edit-food="${f.id}">✏️</button>
                       <button class="btn btn-danger" title="存成記憶食譜" data-save-food-recipe="${f.id}">🔖</button>
                       <button class="btn btn-danger" title="刪除" data-del-food="${f.id}">🗑</button>
                     </div>
@@ -457,6 +458,12 @@ function renderDashboard(root) {
   });
   root.querySelectorAll('[data-add-meal]').forEach((btn) => {
     btn.onclick = () => openManualFoodModal(btn.dataset.addMeal);
+  });
+  root.querySelectorAll('[data-edit-food]').forEach((btn) => {
+    btn.onclick = () => {
+      const food = store.foods.find((f) => f.id === btn.dataset.editFood);
+      if (food) openEditFoodModal(food);
+    };
   });
   root.querySelectorAll('[data-del-food]').forEach((btn) => {
     btn.onclick = () => {
@@ -1053,6 +1060,109 @@ function openManualFoodModal(mealType) {
           carbsGrams: Number(el.querySelector('#mf-c').value) || 0,
           fatGrams: Number(el.querySelector('#mf-f').value) || 0
         });
+        saveStore();
+        close();
+        render();
+      };
+    }
+  );
+}
+
+function openEditFoodModal(food) {
+  const baseGrams = Number(food.grams) || 0;
+  const baseKcal = Number(food.calories) || 0;
+  const baseP = Number(food.proteinGrams) || 0;
+  const baseC = Number(food.carbsGrams) || 0;
+  const baseF = Number(food.fatGrams) || 0;
+  let selectedMeal = food.mealType || 'LUNCH';
+  let activeMult = 1;
+
+  showModal(
+    `
+    <h3 style="margin-top:0;">編輯已記錄食物</h3>
+    <div class="stat-label" style="margin-bottom:6px;">餐別</div>
+    <div class="row-gap" style="margin-bottom:10px;">
+      ${MEAL_TYPES.map((m) => `<button class="chip ${selectedMeal === m.key ? 'active' : ''}" data-ef-meal="${m.key}">${m.label}</button>`).join('')}
+    </div>
+    <div class="field"><label>食物名稱</label><input id="ef-name" type="text" value="${esc(food.name)}" /></div>
+    <div class="stat-label" style="margin-bottom:6px;">快速調整份量倍率（依原紀錄等比例換算）</div>
+    <div class="row-gap" style="margin-bottom:10px;">
+      ${[0.5, 0.75, 1, 1.25, 1.5, 2]
+        .map((v) => `<button class="chip ${v === 1 ? 'active' : ''}" data-ef-mult="${v}">${v}x</button>`)
+        .join('')}
+    </div>
+    <div class="grid-2">
+      <div class="field"><label>份量說明</label><input id="ef-serv" type="text" value="${esc(food.servingDescription)}" /></div>
+      <div class="field">
+        <label>克數 (g)${baseGrams > 0 ? ' · 改克數自動換算' : ''}</label>
+        <input id="ef-grams" type="number" value="${baseGrams}" />
+      </div>
+    </div>
+    <div class="field"><label>熱量 (kcal)</label><input id="ef-kcal" type="number" value="${baseKcal}" /></div>
+    <div class="grid-3">
+      <div class="field"><label>蛋(g)</label><input id="ef-p" type="number" step="0.1" value="${baseP}" /></div>
+      <div class="field"><label>碳(g)</label><input id="ef-c" type="number" step="0.1" value="${baseC}" /></div>
+      <div class="field"><label>脂(g)</label><input id="ef-f" type="number" step="0.1" value="${baseF}" /></div>
+    </div>
+    <div class="row-gap" style="justify-content:flex-end;">
+      <button class="btn btn-ghost" id="ef-cancel">取消</button>
+      <button class="btn" id="ef-save">儲存變更</button>
+    </div>
+    `,
+    (el, close) => {
+      const applyRatio = (ratio, updateGramsField) => {
+        if (updateGramsField && baseGrams > 0) {
+          el.querySelector('#ef-grams').value = Math.round(baseGrams * ratio);
+        }
+        el.querySelector('#ef-kcal').value = Math.round(baseKcal * ratio);
+        el.querySelector('#ef-p').value = Math.round(baseP * ratio * 10) / 10;
+        el.querySelector('#ef-c').value = Math.round(baseC * ratio * 10) / 10;
+        el.querySelector('#ef-f').value = Math.round(baseF * ratio * 10) / 10;
+      };
+
+      el.querySelectorAll('[data-ef-meal]').forEach((b) => {
+        b.onclick = () => {
+          selectedMeal = b.dataset.efMeal;
+          el.querySelectorAll('[data-ef-meal]').forEach((x) =>
+            x.classList.toggle('active', x.dataset.efMeal === selectedMeal)
+          );
+        };
+      });
+
+      el.querySelectorAll('[data-ef-mult]').forEach((b) => {
+        b.onclick = () => {
+          activeMult = Number(b.dataset.efMult);
+          el.querySelectorAll('[data-ef-mult]').forEach((x) =>
+            x.classList.toggle('active', Number(x.dataset.efMult) === activeMult)
+          );
+          applyRatio(activeMult, true);
+          el.querySelector('#ef-serv').value =
+            activeMult === 1 ? food.servingDescription : `${food.servingDescription} × ${activeMult}`;
+        };
+      });
+
+      el.querySelector('#ef-grams').oninput = (e) => {
+        const newGrams = Number(e.target.value);
+        if (baseGrams > 0 && newGrams >= 0) {
+          const ratio = newGrams / baseGrams;
+          applyRatio(ratio, false);
+          el.querySelector('#ef-serv').value = `${Math.round(newGrams)}g`;
+        }
+      };
+
+      el.querySelector('#ef-cancel').onclick = close;
+      el.querySelector('#ef-save').onclick = () => {
+        const name = el.querySelector('#ef-name').value.trim();
+        const kcal = Number(el.querySelector('#ef-kcal').value);
+        if (!name || Number.isNaN(kcal)) return;
+        food.mealType = selectedMeal;
+        food.name = name;
+        food.servingDescription = el.querySelector('#ef-serv').value.trim() || '1 份';
+        food.grams = Math.max(0, Math.round(Number(el.querySelector('#ef-grams').value) || 0));
+        food.calories = Math.max(0, Math.round(kcal));
+        food.proteinGrams = Math.max(0, Number(el.querySelector('#ef-p').value) || 0);
+        food.carbsGrams = Math.max(0, Number(el.querySelector('#ef-c').value) || 0);
+        food.fatGrams = Math.max(0, Number(el.querySelector('#ef-f').value) || 0);
         saveStore();
         close();
         render();
