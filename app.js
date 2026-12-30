@@ -2,7 +2,7 @@ const STORAGE_KEY = 'calorielens_web_v1';
 const LOCAL_PROXY_ENDPOINT = './api/gemini';
 const INTERACTIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 const API_REVISION = '2026-05-20';
-const AVAILABLE_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+const AVAILABLE_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
 const FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
 
 const ACTIVITY_LEVELS = [
@@ -55,11 +55,12 @@ function loadStore() {
       dailyDeficitGoal: 500
     },
     apiKey: '',
-    preferredModel: 'gemini-3.8-flash',
+    preferredModel: 'gemini-3.5-flash-lite',
     foods: [],
     exercises: [],
     weights: [],
-    recipes: []
+    recipes: [],
+    dailyReviews: {}
   };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -68,7 +69,8 @@ function loadStore() {
     return {
       ...defaults,
       ...parsed,
-      profile: { ...defaults.profile, ...(parsed.profile || {}) }
+      profile: { ...defaults.profile, ...(parsed.profile || {}) },
+      dailyReviews: parsed.dailyReviews || {}
     };
   } catch {
     return defaults;
@@ -147,7 +149,17 @@ const FOOD_SCHEMA = {
   required: ['meal_summary', 'items']
 };
 
-async function callGeminiWithFallback(inputArray) {
+const REVIEW_SCHEMA = {
+  type: 'object',
+  properties: {
+    score_label: { type: 'string', description: '簡短正向的今日表現標籤（例如：節奏超穩、蛋白質達標、繼續保持）' },
+    praise: { type: 'string', description: '1 到 2 句具體鼓勵與肯定，結合使用者今日實際餐點與熱量赤字表現（繁體中文）' },
+    suggestion: { type: 'string', description: '1 句實用且溫和的小建議，幫助達成減脂或健康目標（繁體中文）' }
+  },
+  required: ['score_label', 'praise', 'suggestion']
+};
+
+async function callGeminiWithFallback(inputArray, schema = FOOD_SCHEMA) {
   const apiKey = (store.apiKey || '').trim();
   if (!apiKey) {
     throw new Error('尚未設定 Gemini API Key，請先到「個人目標」分頁填入 API Key。');
@@ -157,7 +169,7 @@ async function callGeminiWithFallback(inputArray) {
 
   for (const modelId of candidates) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 90000);
+    const timer = setTimeout(() => controller.abort(), 25000);
     try {
       const payload = {
         model: modelId,
@@ -166,7 +178,7 @@ async function callGeminiWithFallback(inputArray) {
         response_format: {
           type: 'text',
           mime_type: 'application/json',
-          schema: FOOD_SCHEMA
+          schema
         }
       };
       if (modelId === 'gemini-3.8-flash') {
@@ -248,7 +260,7 @@ function resizeImageToBase64(file) {
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const maxDim = 1024;
+        const maxDim = 768;
         let { width, height } = img;
         if (width > maxDim || height > maxDim) {
           const ratio = Math.min(maxDim / width, maxDim / height);
@@ -259,7 +271,7 @@ function resizeImageToBase64(file) {
         canvas.width = width;
         canvas.height = height;
         canvas.getContext('2d').drawImage(img, 0, 0, width, height);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
         resolve({ dataUrl, base64: dataUrl.split(',')[1] });
       };
       img.onerror = () => reject(new Error('圖片格式不支援或已損毀。'));
@@ -288,7 +300,9 @@ const ui = {
   recipeSearch: '',
   statsRange: 'weekDaily', // 'weekDaily' | 'monthDaily' | 'weeklyTotals' | 'monthlyTotals'
   statsChartType: 'both', // 'both' | 'bar' | 'line'
-  statsSelectedIdx: null
+  statsSelectedIdx: null,
+  reviewLoading: false,
+  reviewError: ''
 };
 
 function render() {
@@ -366,6 +380,8 @@ function renderDashboard(root) {
       ${macroBar('碳水化合物', sum.carbs, sum.macroTargets.carbs, 'var(--carbs)')}
       ${macroBar('脂肪', sum.fat, sum.macroTargets.fat, 'var(--fat)')}
     </div>
+
+    ${renderDailyReviewCard(ui.selectedDate)}
 
     ${MEAL_TYPES.map((meal) => {
       const items = dayFoods.filter((f) => f.mealType === meal.key);
@@ -492,6 +508,10 @@ function renderDashboard(root) {
     };
   });
   root.querySelector('#add-exercise-btn').onclick = () => openExerciseModal();
+  const reviewBtn = root.querySelector('#gen-daily-review-btn');
+  if (reviewBtn) {
+    reviewBtn.onclick = () => handleGenerateDailyReview(ui.selectedDate, sum, dayFoods, dayEx);
+  }
   root.querySelectorAll('[data-del-ex]').forEach((btn) => {
     btn.onclick = () => {
       store.exercises = store.exercises.filter((e) => e.id !== btn.dataset.delEx);
@@ -499,6 +519,69 @@ function renderDashboard(root) {
       render();
     };
   });
+}
+
+function renderDailyReviewCard(dateStr) {
+  const rev = store.dailyReviews?.[dateStr];
+  return `
+    <div class="card" style="background:linear-gradient(135deg,#f0fdfa 0%,#ffffff 100%);border-color:#99f6e4;">
+      <div class="row-between">
+        <strong>✨ 今日 AI 營養師評價</strong>
+        <button class="btn btn-outline" id="gen-daily-review-btn" ${ui.reviewLoading ? 'disabled' : ''}>
+          ${ui.reviewLoading ? '產生中...' : rev ? '重新評價' : '產生今日評價'}
+        </button>
+      </div>
+      ${ui.reviewError ? `<div class="alert error" style="margin-top:10px;">${esc(ui.reviewError)}</div>` : ''}
+      ${
+        rev
+          ? `
+            <div style="margin-top:10px;">
+              <span class="badge">${esc(rev.score_label)}</span>
+              ${rev.usedModel ? `<span class="food-meta" style="margin-left:6px;">(${esc(rev.usedModel)})</span>` : ''}
+              <p style="margin:8px 0 6px;font-size:0.95rem;line-height:1.5;">${esc(rev.praise)}</p>
+              <div class="food-meta" style="color:var(--primary-dark);">💡 <strong>小建議：</strong>${esc(rev.suggestion)}</div>
+            </div>
+          `
+          : `<div class="muted" style="margin-top:8px;">記錄飲食後點選「產生今日評價」，AI 會根據你的熱量赤字與營養素給予鼓勵與建議！</div>`
+      }
+    </div>
+  `;
+}
+
+async function handleGenerateDailyReview(dateStr, sum, dayFoods, dayEx) {
+  if (dayFoods.length === 0 && dayEx.length === 0) {
+    ui.reviewError = '這天還沒有任何飲食或運動紀錄喔！先記錄一餐再來評價吧。';
+    render();
+    return;
+  }
+  ui.reviewLoading = true;
+  ui.reviewError = '';
+  render();
+  try {
+    const mealsText = dayFoods
+      .map((f) => `- ${MEAL_TYPES.find((m) => m.key === f.mealType)?.label || ''}：${f.name} (${f.servingDescription}, ${f.calories} kcal, 蛋${Math.round(f.proteinGrams)}g/碳${Math.round(f.carbsGrams)}g/脂${Math.round(f.fatGrams)}g)`)
+      .join('\n');
+    const exText = dayEx.length
+      ? dayEx.map((e) => `- ${e.name} ${e.durationMinutes}分 (-${e.caloriesBurned} kcal)`).join('\n')
+      : '無';
+    const prompt = `請扮演溫暖、專業且具鼓勵性的營養教練，根據以下使用者 ${dateStr} 的紀錄給予簡短評價（繁體中文）：
+每日目標攝取：${sum.dailyTarget} kcal（TDEE ${sum.tdee} kcal）
+已攝取：${sum.consumed} kcal｜運動消耗：${sum.burned} kcal｜今日熱量赤字：${sum.deficit} kcal
+蛋白質：${Math.round(sum.protein)}/${sum.macroTargets.protein}g｜碳水：${Math.round(sum.carbs)}/${sum.macroTargets.carbs}g｜脂肪：${Math.round(sum.fat)}/${sum.macroTargets.fat}g
+飲食內容：
+${mealsText || '無'}
+運動內容：
+${exText}`;
+
+    const result = await callGeminiWithFallback([{ type: 'text', text: prompt }], REVIEW_SCHEMA);
+    store.dailyReviews[dateStr] = result;
+    saveStore();
+  } catch (err) {
+    ui.reviewError = err.message || '評價產生失敗，請稍後再試。';
+  } finally {
+    ui.reviewLoading = false;
+    render();
+  }
 }
 
 function macroBar(label, current, target, color) {
